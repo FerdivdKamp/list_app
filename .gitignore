@@ -1,0 +1,14 @@
+node_modules/
+dist/
+.npm-cache/
+.firebase/
+.emulator-cache/
+firebase-debug*.log
+firestore-debug.log
+ui-debug.log
+.env
+.env.*
+!.env.example
+playwright-report/
+test-results/
+coverage/

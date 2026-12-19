@@ -1,0 +1,13 @@
+{
+  "indexes": [
+    { "collectionGroup": "tasks", "queryScope": "COLLECTION", "fields": [
+      { "fieldPath": "status", "order": "ASCENDING" },
+      { "fieldPath": "deletedAt", "order": "ASCENDING" },
+      { "fieldPath": "completedAt", "order": "DESCENDING" }
+    ] }
+  ],
+  "fieldOverrides": [
+    { "collectionGroup": "tasks", "fieldPath": "notes", "indexes": [] },
+    { "collectionGroup": "tasks", "fieldPath": "subtasks", "indexes": [] }
+  ]
+}

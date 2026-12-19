@@ -1,0 +1,109 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function owner(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+
+    function fields(data, keys) {
+      return data.keys().hasAll(keys) && data.keys().hasOnly(keys);
+    }
+
+    function text(value, min, max) {
+      return value is string && value.size() >= min && value.size() <= max;
+    }
+
+    function newTimestamps(data) {
+      return data.createdAt == request.time && data.updatedAt == request.time;
+    }
+
+    function editTimestamps(data) {
+      return data.createdAt == resource.data.createdAt && data.updatedAt == request.time;
+    }
+
+    function optionalTimestamp(value, previous) {
+      return value == null || value == request.time || (value is timestamp && value == previous);
+    }
+
+    function autoId(value) {
+      return value is string && value.matches('^[A-Za-z0-9]{20}$');
+    }
+
+    function listId(value) {
+      return value == 'inbox' || autoId(value);
+    }
+
+    function calendarDate(value) {
+      let parts = value.split('-');
+      let year = int(parts[0]);
+      let month = int(parts[1]);
+      let day = int(parts[2]);
+      let date = timestamp.date(year, month, day);
+      return year > 0 && date.year() == year && date.month() == month && date.day() == day;
+    }
+
+    function profile(data) {
+      return fields(data, ['displayName', 'timeZone', 'theme', 'schemaVersion', 'createdAt', 'updatedAt'])
+        && text(data.displayName, 0, 200) && text(data.timeZone, 1, 100)
+        && data.theme in ['system', 'light', 'dark']
+        && data.schemaVersion is int && data.schemaVersion == 1;
+    }
+
+    function list(data, id) {
+      return listId(id)
+        && fields(data, ['name', 'color', 'sortOrder', 'archivedAt', 'createdAt', 'updatedAt'])
+        && text(data.name, 1, 80) && data.name.trim().size() > 0
+        && data.color in ['violet', 'blue', 'green', 'amber', 'rose', 'slate']
+        && data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 1000000000000000
+        && (id != 'inbox' || (data.name == 'Inbox' && data.color == 'violet'
+          && data.sortOrder == 0 && data.archivedAt == null));
+    }
+
+    function task(data) {
+      return fields(data, ['title', 'notes', 'listId', 'status', 'priority', 'dueDate',
+        'completedAt', 'deletedAt', 'sortOrder', 'subtasks', 'createdAt', 'updatedAt'])
+        && text(data.title, 1, 200) && data.title.trim().size() > 0 && text(data.notes, 0, 10000)
+        && listId(data.listId) && data.priority in ['none', 'low', 'medium', 'high']
+        && data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 1000000000000000
+        && data.subtasks is list && data.subtasks.size() <= 50
+        && (data.dueDate == null || (data.dueDate is string
+          && data.dueDate.matches('^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$')
+          && calendarDate(data.dueDate)))
+        && ((data.status == 'open' && data.completedAt == null)
+          || (data.status == 'completed' && data.completedAt is timestamp));
+    }
+
+    match /users/{uid} {
+      allow read: if owner(uid);
+      allow create: if owner(uid) && profile(request.resource.data) && newTimestamps(request.resource.data);
+      allow update: if owner(uid) && profile(request.resource.data) && editTimestamps(request.resource.data);
+
+      match /lists/{id} {
+        allow read: if owner(uid);
+        allow create: if owner(uid) && list(request.resource.data, id) && newTimestamps(request.resource.data)
+          && optionalTimestamp(request.resource.data.archivedAt, null);
+        allow update: if owner(uid) && list(request.resource.data, id) && editTimestamps(request.resource.data)
+          && optionalTimestamp(request.resource.data.archivedAt, resource.data.archivedAt);
+      }
+
+      match /tasks/{id} {
+        function targetExists(data) {
+          return existsAfter(/databases/$(database)/documents/users/$(uid)/lists/$(data.listId));
+        }
+
+        allow read: if owner(uid);
+        allow create: if owner(uid) && autoId(id) && task(request.resource.data)
+          && newTimestamps(request.resource.data) && targetExists(request.resource.data)
+          && optionalTimestamp(request.resource.data.completedAt, null)
+          && optionalTimestamp(request.resource.data.deletedAt, null);
+        allow update: if owner(uid) && autoId(id) && task(request.resource.data)
+          && editTimestamps(request.resource.data)
+          && (request.resource.data.listId == resource.data.listId || targetExists(request.resource.data))
+          && optionalTimestamp(request.resource.data.completedAt, resource.data.completedAt)
+          && optionalTimestamp(request.resource.data.deletedAt, resource.data.deletedAt)
+          && (resource.data.deletedAt == null || request.resource.data.deletedAt != null
+            || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['deletedAt', 'updatedAt']));
+      }
+    }
+  }
+}
