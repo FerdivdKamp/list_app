@@ -5,7 +5,7 @@ import type { User } from 'firebase/auth';
 import { Brand } from '../components/Brand';
 import { Dialog } from '../components/Dialog';
 import { authService, trustedDevice } from '../data/firebase';
-import { defaultFilters, formatDate, todayInZone, visibleTasks } from '../domain/model';
+import { defaultFilters, formatDate, isSharedListId, todayInZone, visibleTasks } from '../domain/model';
 import type { Filters, Task, TodoList, View } from '../domain/model';
 import { ListEditor, Lists } from '../features/lists/Lists';
 import { Settings } from '../features/settings/Settings';
@@ -127,7 +127,10 @@ export function Workspace({ user, install }: { user: User; install: ReturnType<t
 
   if (!recognized) return <Navigate to="/inbox" replace />;
   const allTasks = [...open, ...completed, ...trash];
-  const detail = selected && (allTasks.find((task) => task.id === selected.id) ?? selected);
+  const selectedIsShared = selected && isSharedListId(selected.listId);
+  const detail = selected && (selectedIsShared
+    ? workspace.sharedTasks.find((task) => task.id === selected.id)
+    : allTasks.find((task) => task.id === selected.id) ?? selected);
   const filteredTasks = visibleTasks(allTasks, active, view, listId, today, filters);
   const openTasks = filteredTasks.filter((task) => task.status === 'open');
   const completedTasks = filteredTasks.filter((task) => task.status === 'completed');
@@ -227,7 +230,7 @@ export function Workspace({ user, install }: { user: User; install: ReturnType<t
           <p>{online ? 'Connecting to Firebase…' : 'Connect to the internet to load your workspace on this device.'}</p>
           <button type="button" className="text-button" onClick={() => leave(false)}>Sign out</button></div> : <>
           {install.banner}
-          {view === 'lists' ? <Lists active={active} archived={archived} showArchived={showArchived}
+          {view === 'lists' ? <Lists active={active} archived={archived} uid={user.uid} showArchived={showArchived}
             toggleArchived={() => setShowArchived(!showArchived)} create={() => setListEditor('new')} edit={setListEditor}
             archive={changeArchive} reorder={(a, b) => write(() => repository.listRepository.reorder(a, b))} /> :
             view === 'settings' ? <Settings preferences={preferences} edit={(changes) => write(() => repository.preferencesRepository.edit(changes))}
@@ -240,7 +243,7 @@ export function Workspace({ user, install }: { user: User; install: ReturnType<t
                   {taskPage && <p>{openCount} {openCount === 1 ? 'open task' : 'open tasks'}</p>}
                   {view === 'trash' && <p>Restore tasks you still need.</p>}
                 </header>
-                {view === 'list' && !currentList ? <p>This list may be archived. <Link to="/lists">Manage lists</Link></p> : <>
+                {view === 'list' && !currentList ? <p>Check your available lists. <Link to="/lists">Open lists</Link></p> : <>
                   {taskPage && <QuickCapture key={`capture:${pathname}`} lists={active} listId={currentList?.id ?? 'inbox'}
                     today={view === 'today' ? today : null} input={capture} create={(fields) => write(() => repository.taskRepository.create(fields))} />}
                   {view !== 'trash' && <TaskFilters key={`filters:${pathname}`} value={filters} onChange={setFilters} lists={active} view={view} />}
@@ -251,14 +254,15 @@ export function Workspace({ user, install }: { user: User; install: ReturnType<t
                   {collapsible && <CompletedToggle open={showCompleted} onClick={() => setShowCompleted(!showCompleted)} />}
                   {taskPage && (showCompleted || filters.status === 'both') && filters.status !== 'completed' &&
                     <TaskResults {...rows} tasks={completedTasks} view="completed" filtered={activeFilters} loading={!workspace.completedReady} />}
-                  {needsCompleted && completed.length >= completedSize && completed.length > 0 &&
+                  {needsCompleted && workspace.moreCompleted &&
                     <button className="secondary load-more" type="button" onClick={() => setCompletedSize((size) => size + pageSize)}>Load more completed tasks</button>}
                 </>}
               </>}
         </>}
       </div>
     </main>
-    {detail && <TaskDetails key={detail.id} task={detail} lists={active} onClose={closeDetails}
+    {detail && <TaskDetails key={detail.id} task={detail} lists={active.filter((list) =>
+      isSharedListId(detail.listId) ? list.id === detail.listId : !list.sharing)} onClose={closeDetails}
       save={(task, changes) => {
         if (Object.keys(changes).length) write(() => repository.taskRepository.edit(task.id, changes));
         closeDetails();
@@ -266,10 +270,10 @@ export function Workspace({ user, install }: { user: User; install: ReturnType<t
     <MobileNav />
     {ready && <button className="fab primary" type="button" aria-label="Add a task" onClick={focusCapture}><Plus size={26} /></button>}
     {undo && <div className="toast" role="status">{undo.message}<button type="button" onClick={() => { undo.run(); setUndo(undefined); }}>Undo</button></div>}
-    {listEditor && <ListEditor list={listEditor === 'new' ? undefined : listEditor} close={() => setListEditor(undefined)}
-      save={(name, color) => {
-        if (listEditor === 'new') write(() => repository.listRepository.create(name, color));
-        else write(() => repository.listRepository.edit(listEditor.id, { name, color }));
+    {listEditor && <ListEditor list={listEditor === 'new' ? undefined : listEditor} ownEmail={user.email} close={() => setListEditor(undefined)}
+      save={(name, color, editorEmails) => {
+        if (listEditor === 'new') write(() => repository.listRepository.create(name, color, editorEmails));
+        else write(() => repository.listRepository.edit(listEditor, { name, color }, editorEmails));
         setListEditor(undefined);
       }} />}
     {confirmation && <Dialog title={confirmation.title} onClose={() => setConfirmation(undefined)}>

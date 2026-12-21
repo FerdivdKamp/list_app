@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { FormEvent, RefObject } from 'react';
 import { CalendarDays, Check, ChevronDown, ChevronRight, CircleCheck, ListTodo, Plus, Search, SlidersHorizontal, Undo2 } from 'lucide-react';
-import { defaultFilters, formatDate, priorities, taskGroup, validDate } from '../../domain/model';
+import { defaultFilters, formatDate, isSharedListId, priorities, taskGroup, validDate } from '../../domain/model';
 import type { Filters, Task, TaskFields, TodoList, View } from '../../domain/model';
 
 export function QuickCapture({ lists, listId, today, input, create }: {
@@ -20,7 +20,9 @@ export function QuickCapture({ lists, listId, today, input, create }: {
     event.preventDefault();
     if (!title.trim()) { input.current?.focus(); return; }
     if (date && !validDate(date)) { setError('Enter a valid due date.'); return; }
-    create({ title: title.trim(), notes: '', listId: lists.some((item) => item.id === list) ? list : 'inbox',
+    const available = lists.some((item) => item.id === list);
+    if (!available && isSharedListId(list)) { setOptions(true); setError('Choose an available list.'); return; }
+    create({ title: title.trim(), notes: '', listId: available ? list : 'inbox',
       priority, dueDate: date || null, subtasks: [] });
     setTitle('');
     setError('');
@@ -39,6 +41,7 @@ export function QuickCapture({ lists, listId, today, input, create }: {
       </div>
       {options && <div className="capture-options">
         <label>List<select value={list} onChange={(event) => setList(event.target.value)}>
+          {!lists.some((item) => item.id === list) && <option value={list} disabled>List unavailable</option>}
           {lists.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
         </select></label>
         <label>Due date<input aria-label="Quick capture due date" type="date" value={date} onChange={(event) => setDate(event.target.value)} /></label>

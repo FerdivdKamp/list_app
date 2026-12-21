@@ -4,7 +4,7 @@ import {
 } from 'firebase/firestore';
 import type { DocumentData, DocumentSnapshot, Query, SnapshotMetadata } from 'firebase/firestore';
 import { firestore } from './firebase';
-import { defaultPreferences, inbox, validZone } from '../domain/model';
+import { defaultPreferences, inbox, isSharedListId, validZone } from '../domain/model';
 import type { Preferences, Task, TaskFields, TodoList } from '../domain/model';
 import type { Backup, BackupTask } from '../domain/backup';
 
@@ -15,6 +15,11 @@ type Failure = (error: Error) => void;
 function readList(snapshot: DocumentSnapshot): TodoList {
   const data = snapshot.data({ serverTimestamps: 'estimate' }) as Omit<TodoList, 'id' | 'archived'> & { archivedAt: unknown };
   return { id: snapshot.id, name: data.name, color: data.color, sortOrder: data.sortOrder, archived: data.archivedAt != null };
+}
+
+function readSharedList(snapshot: DocumentSnapshot): TodoList {
+  const { ownerUid, editorEmails } = snapshot.data() as NonNullable<TodoList['sharing']>;
+  return { ...readList(snapshot), id: `shared:${snapshot.id}`, sharing: { ownerUid, editorEmails } };
 }
 
 function readTask(snapshot: DocumentSnapshot): Task {
@@ -106,8 +111,17 @@ export function workspaceRepository(uid: string) {
   const profile = doc(db, 'users', uid);
   const lists = collection(profile, 'lists');
   const tasks = collection(profile, 'tasks');
+  const sharedLists = collection(db, 'sharedLists');
+  const sharedTasks = (listId: string) => collection(doc(sharedLists, listId.slice('shared:'.length)), 'tasks');
+  const listRef = (id: string) => isSharedListId(id) ? doc(sharedLists, id.slice('shared:'.length)) : doc(lists, id);
   const edit = (source: typeof lists, id: string, values: DocumentData) =>
     updateDoc(doc(source, id), { ...values, updatedAt: serverTimestamp() });
+
+  function editTask(id: string, changes: DocumentData) {
+    if (!isSharedListId(id)) return edit(tasks, id, changes);
+    const [scope, listId, taskId] = id.split(':');
+    return edit(sharedTasks(`${scope}:${listId}`), taskId, changes);
+  }
 
   const taskRepository = {
     observeOpen(next: Observer<Task[]>, fail: Failure) {
@@ -122,14 +136,21 @@ export function workspaceRepository(uid: string) {
       return subscribe(query(tasks, where('deletedAt', '>', nullTimestamp)), readTask, next, fail);
     },
     create(fields: TaskFields) {
-      const ref = doc(tasks);
-      return setDoc(ref, taskData({ ...fields, id: ref.id, status: 'open', deleted: false, sortOrder: Date.now() }).data);
+      const shared = isSharedListId(fields.listId);
+      const ref = doc(shared ? sharedTasks(fields.listId) : tasks);
+      const listId = shared ? fields.listId.slice('shared:'.length) : fields.listId;
+      return setDoc(ref, taskData({ ...fields, listId, id: ref.id, status: 'open', deleted: false, sortOrder: Date.now() }).data);
     },
-    edit: (id: string, changes: Partial<TaskFields>) => edit(tasks, id, changes),
-    complete: (id: string, completed: boolean) => edit(tasks, id, {
+    edit: (id: string, changes: Partial<TaskFields>) => editTask(id, changes),
+    complete: (id: string, completed: boolean) => editTask(id, {
       status: completed ? 'completed' : 'open', completedAt: completed ? serverTimestamp() : null,
     }),
-    trash: (id: string, deleted: boolean) => edit(tasks, id, { deletedAt: deleted ? serverTimestamp() : null }),
+    trash: (id: string, deleted: boolean) => editTask(id, { deletedAt: deleted ? serverTimestamp() : null }),
+    observeShared(listId: string, next: Observer<Task[]>, fail: Failure) {
+      return subscribe(sharedTasks(listId), (snapshot) => ({
+        ...readTask(snapshot), listId, id: `${listId}:${snapshot.id}`,
+      }), next, fail);
+    },
   };
 
   const listRepository = {
@@ -139,10 +160,36 @@ export function workspaceRepository(uid: string) {
     observeArchived(next: Observer<TodoList[]>, fail: Failure) {
       return subscribe(query(lists, where('archivedAt', '>', nullTimestamp)), readList, next, fail);
     },
-    create: (name: string, color: TodoList['color']) =>
-      setDoc(doc(lists), listData({ name, color, sortOrder: Date.now(), archived: false })),
-    edit: (id: string, changes: Pick<TodoList, 'name' | 'color'>) => edit(lists, id, changes),
-    archive: (id: string, archived: boolean) => edit(lists, id, { archivedAt: archived ? serverTimestamp() : null }),
+    observeOwnedShared(next: Observer<TodoList[]>, fail: Failure) {
+      return subscribe(query(sharedLists, where('ownerUid', '==', uid)), readSharedList, next, fail);
+    },
+    observeJoinedShared(email: string, next: Observer<TodoList[]>, fail: Failure) {
+      return subscribe(query(sharedLists, where('editorEmails', 'array-contains', email)), readSharedList, next, fail);
+    },
+    create(name: string, color: TodoList['color'], editorEmails: string[]) {
+      const data = listData({ name, color, sortOrder: Date.now(), archived: false });
+      return editorEmails.length
+        ? setDoc(doc(sharedLists), { ...data, ownerUid: uid, editorEmails })
+        : setDoc(doc(lists), data);
+    },
+    edit(list: TodoList, changes: Pick<TodoList, 'name' | 'color'>, editorEmails: string[]) {
+      const ref = listRef(list.id);
+      const values = { ...changes, updatedAt: serverTimestamp() };
+      if (!list.sharing) return updateDoc(ref, values);
+      const previous = list.sharing.editorEmails;
+      const removed = previous.filter((email) => !editorEmails.includes(email));
+      const added = editorEmails.filter((email) => !previous.includes(email));
+      if (!added.length && !removed.length) return updateDoc(ref, values);
+      return runTransaction(db, async (transaction) => {
+        const snapshot = await transaction.get(ref);
+        const { editorEmails: current } = snapshot.data() as NonNullable<TodoList['sharing']>;
+        const editors = [...new Set([...current.filter((email) => !removed.includes(email)), ...added])];
+        transaction.update(ref, { ...values, editorEmails: editors });
+      });
+    },
+    archive: (id: string, archived: boolean) => updateDoc(listRef(id), {
+      archivedAt: archived ? serverTimestamp() : null, updatedAt: serverTimestamp(),
+    }),
     reorder(first: TodoList, second: TodoList) {
       const batch = writeBatch(db);
       batch.update(doc(lists, first.id), { sortOrder: second.sortOrder, updatedAt: serverTimestamp() });
@@ -159,6 +206,69 @@ export function workspaceRepository(uid: string) {
     },
     edit: (values: Partial<Preferences>) => updateDoc(profile, { ...values, updatedAt: serverTimestamp() }),
   };
+
+  function observeShared(email: string | null, next: Observer<{ lists: TodoList[]; tasks: Task[] }>, fail: Failure) {
+    const sources = new Map<string, { lists: TodoList[]; meta: SyncMetadata }>();
+    const observed = new Map<string, { stop: () => void; tasks: Task[]; meta: SyncMetadata }>();
+    const connecting = { fromCache: true, hasPendingWrites: false };
+    const connected = { fromCache: false, hasPendingWrites: false };
+
+    function publish() {
+      const lists = new Map<string, TodoList>();
+      const saved = new Set<string>();
+      for (const source of sources.values()) {
+        for (const list of source.lists) {
+          lists.set(list.id, list);
+          if (!source.meta.hasPendingWrites) saved.add(list.id);
+        }
+      }
+      for (const [id, entry] of observed) {
+        if (lists.has(id)) continue;
+        entry.stop();
+        observed.delete(id);
+      }
+      // The parent must exist on the server before it can authorize a new task listener.
+      for (const id of saved) {
+        if (observed.has(id)) continue;
+        const entry = { tasks: [] as Task[], meta: connecting, stop: () => {} };
+        observed.set(id, entry);
+        entry.stop = taskRepository.observeShared(id, (tasks, meta) => {
+          Object.assign(entry, { tasks, meta });
+          publish();
+        }, (error) => {
+          Object.assign(entry, { tasks: [], meta: connected });
+          publish();
+          // A revoked task listener can close before the list query removes its parent.
+          if (!('code' in error) || error.code !== 'permission-denied') fail(error);
+        });
+      }
+      const states = [...sources.values(), ...observed.values()];
+      next({ lists: [...lists.values()], tasks: [...observed.values()].flatMap((entry) => entry.tasks) }, {
+        fromCache: sources.size < (email ? 2 : 1) || states.some((entry) => entry.meta.fromCache),
+        hasPendingWrites: states.some((entry) => entry.meta.hasPendingWrites),
+      });
+    }
+
+    const stopOwned = listRepository.observeOwnedShared((lists, meta) => {
+      sources.set('owned', { lists, meta });
+      publish();
+    }, fail);
+    const stopJoined = email && listRepository.observeJoinedShared(email, (lists, meta) => {
+      // Confirm joined memberships with the server before displaying them in a new session.
+      if (meta.fromCache && !sources.has('joined')) return;
+      sources.set('joined', { lists, meta });
+      publish();
+    }, (error) => {
+      sources.delete('joined');
+      publish();
+      fail(error);
+    });
+    return () => {
+      stopOwned();
+      if (stopJoined) stopJoined();
+      observed.forEach((entry) => entry.stop());
+    };
+  }
 
   async function bootstrap(displayName: string) {
     await runTransaction(db, async (transaction) => {
@@ -212,7 +322,7 @@ export function workspaceRepository(uid: string) {
     await preferencesRepository.edit(backup.preferences);
   }
 
-  return { taskRepository, listRepository, preferencesRepository, bootstrap, pendingWrites, exportData, importData };
+  return { taskRepository, listRepository, preferencesRepository, observeShared, bootstrap, pendingWrites, exportData, importData };
 }
 
 // Timestamp-valued markers sort after Firestore's minimum representable timestamp.

@@ -9,6 +9,8 @@ export const pageSize = 50;
 
 export function useWorkspace(user: User, completedSize: number, trashEnabled: boolean, archiveEnabled: boolean) {
   const { uid, displayName } = user;
+  const sharingEmail = user.emailVerified && user.providerData.some(({ providerId }) => providerId === 'google.com')
+    ? user.email?.toLowerCase() ?? null : null;
   const repository = useMemo(() => workspaceRepository(uid), [uid]);
   const [preferences, setPreferences] = useState<Preferences>();
   const [open, setOpen] = useState<Task[]>([]);
@@ -16,6 +18,7 @@ export function useWorkspace(user: User, completedSize: number, trashEnabled: bo
   const [trash, setTrash] = useState<Task[]>([]);
   const [active, setActive] = useState<TodoList[]>([]);
   const [archived, setArchived] = useState<TodoList[]>([]);
+  const [shared, setShared] = useState<{ lists: TodoList[]; tasks: Task[] }>({ lists: [], tasks: [] });
   const [metadata, setMetadata] = useState<Record<string, SyncMetadata>>({});
   const [pending, setPending] = useState(0);
   const [error, setError] = useState('');
@@ -46,6 +49,13 @@ export function useWorkspace(user: User, completedSize: number, trashEnabled: bo
   const note = useCallback((key: string, value: SyncMetadata) => {
     setMetadata((previous) => ({ ...previous, [key]: value }));
   }, []);
+
+  useEffect(() => {
+    return repository.observeShared(sharingEmail, (value, meta) => {
+      setShared(value);
+      note('shared', meta);
+    }, failed);
+  }, [repository, sharingEmail, failed, note, revision]);
 
   useEffect(() => {
     const update = () => setOnline(navigator.onLine);
@@ -111,7 +121,7 @@ export function useWorkspace(user: User, completedSize: number, trashEnabled: bo
     return repository.listRepository.observeArchived(setArchived, failed);
   }, [archiveEnabled, repository, failed, revision]);
 
-  const relevant = ['profile', 'lists', 'open', ...(completedSize ? ['completed'] : []), ...(trashEnabled ? ['trash'] : [])];
+  const relevant = ['profile', 'lists', 'open', 'shared', ...(completedSize ? ['completed'] : []), ...(trashEnabled ? ['trash'] : [])];
   const hasPending = pending > 0 || relevant.some((key) => metadata[key]?.hasPendingWrites);
   const ready = Boolean(preferences && hasInbox);
   const sync = error ? 'Action failed' : !online ? (hasPending ? 'Offline · changes queued' : 'Offline · cached')
@@ -119,8 +129,15 @@ export function useWorkspace(user: User, completedSize: number, trashEnabled: bo
     : hasPending ? 'Syncing' : 'Online';
 
   return {
-    repository, ready, preferences: preferences ?? defaultPreferences(displayName ?? ''), active, archived, open,
-    completed: completedSize ? completed : [], trash, online, hasPending, sync, error, write,
+    repository, ready, preferences: preferences ?? defaultPreferences(displayName ?? ''),
+    active: [...active, ...shared.lists.filter((list) => !list.archived)],
+    archived: [...archived, ...shared.lists.filter((list) => list.archived)],
+    sharedTasks: shared.tasks,
+    open: [...open, ...shared.tasks.filter((task) => !task.deleted && task.status === 'open')],
+    completed: completedSize ? [...completed, ...shared.tasks.filter((task) => !task.deleted && task.status === 'completed')] : [],
+    moreCompleted: completed.length >= completedSize && completed.length > 0,
+    trash: trashEnabled ? [...trash, ...shared.tasks.filter((task) => task.deleted)] : [],
+    online, hasPending, sync, error, write,
     completedReady: Boolean(metadata.completed), trashReady: Boolean(metadata.trash), failedWrite,
     clearError() { setError(''); setFailedWrite(undefined); },
     retry() { setError(''); setFailedWrite(undefined); retry((value) => value + 1); },

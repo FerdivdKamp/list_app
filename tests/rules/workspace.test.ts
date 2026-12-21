@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { afterAll, beforeAll, beforeEach, describe, it } from 'vitest';
 import { assertFails, assertSucceeds, initializeTestEnvironment } from '@firebase/rules-unit-testing';
 import type { RulesTestEnvironment } from '@firebase/rules-unit-testing';
-import { collection, deleteDoc, doc, getDoc, getDocs, serverTimestamp, setDoc, Timestamp, updateDoc, writeBatch } from 'firebase/firestore';
+import { collection, deleteDoc, doc, getDoc, getDocs, query, serverTimestamp, setDoc, Timestamp, updateDoc, where, writeBatch } from 'firebase/firestore';
 
 let environment: RulesTestEnvironment;
 const stamps = () => ({ createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
@@ -142,5 +142,52 @@ describe('private workspace rules', () => {
     await assertSucceeds(updateDoc(entry, { deletedAt: null, updatedAt: serverTimestamp() }));
     await assertSucceeds(updateDoc(entry, { status: 'completed', completedAt: serverTimestamp(), updatedAt: serverTimestamp() }));
     await assertSucceeds(updateDoc(entry, { status: 'open', completedAt: null, updatedAt: serverTimestamp() }));
+  });
+});
+
+describe('shared lists', () => {
+  it('allows only approved members to discover a list and edit its tasks, and revokes access when removed', async () => {
+    const google = { email_verified: true, firebase: { sign_in_provider: 'google.com' as const } };
+    const creator = environment.authenticatedContext(userId).firestore();
+    const editor = environment.authenticatedContext(applicantId, { ...google, email: 'Bob@example.test' }).firestore();
+    const outsider = environment.authenticatedContext('outsider', { ...google, email: 'other@example.test' }).firestore();
+    const pending = environment.authenticatedContext('pending', { ...google, email: applicantEmail }).firestore();
+    const unverified = environment.authenticatedContext('outsider', { ...google, email_verified: false, email: applicantEmail }).firestore();
+    const guest = environment.unauthenticatedContext().firestore();
+    await environment.withSecurityRulesDisabled(async (context) => {
+      const db = context.firestore();
+      await Promise.all([applicantId, 'outsider'].map((uid) => setDoc(doc(db, 'accessRequests', uid), { status: 'approved' })));
+    });
+
+    const list = (db: typeof creator) => doc(db, 'sharedLists', listId);
+    const entry = (db: typeof creator) => doc(list(db), 'tasks', taskId);
+    const shared = { ...inbox(), name: 'Groceries', ownerUid: userId, editorEmails: [applicantEmail] };
+    await assertFails(setDoc(list(editor), shared));
+    await assertSucceeds(setDoc(list(creator), shared));
+    await assertSucceeds(getDocs(query(collection(creator, 'sharedLists'), where('ownerUid', '==', userId))));
+    await assertSucceeds(getDocs(query(collection(editor, 'sharedLists'), where('editorEmails', 'array-contains', applicantEmail))));
+    await assertFails(getDocs(collection(editor, 'sharedLists')));
+    await assertFails(getDoc(doc(editor, 'users', userId, 'lists', 'inbox')));
+    await assertFails(updateDoc(list(editor), { ownerUid: applicantId, updatedAt: serverTimestamp() }));
+    await assertFails(updateDoc(list(editor), { editorEmails: [], updatedAt: serverTimestamp() }));
+    await assertFails(updateDoc(list(creator), { ownerUid: applicantId, updatedAt: serverTimestamp() }));
+
+    await assertFails(setDoc(entry(editor), task()));
+    await assertSucceeds(setDoc(entry(editor), { ...task(), listId }));
+    await assertSucceeds(getDocs(collection(list(creator), 'tasks')));
+    await assertFails(updateDoc(entry(editor), { listId: 'inbox', updatedAt: serverTimestamp() }));
+    await assertSucceeds(updateDoc(entry(editor), { title: 'Apples', updatedAt: serverTimestamp() }));
+    await assertSucceeds(updateDoc(entry(creator), { notes: 'Two bags', updatedAt: serverTimestamp() }));
+    for (const db of [outsider, pending, unverified, guest]) {
+      await assertFails(getDoc(list(db)));
+      await assertFails(getDocs(collection(list(db), 'tasks')));
+      await assertFails(updateDoc(entry(db), { title: 'Changed', updatedAt: serverTimestamp() }));
+    }
+
+    await assertSucceeds(updateDoc(list(creator), { editorEmails: [], updatedAt: serverTimestamp() }));
+    await assertFails(getDoc(list(editor)));
+    await assertFails(getDoc(entry(editor)));
+    await assertFails(updateDoc(entry(editor), { title: 'Changed', updatedAt: serverTimestamp() }));
+    await assertSucceeds(getDoc(entry(creator)));
   });
 });
