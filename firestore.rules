@@ -21,6 +21,18 @@ service cloud.firestore {
       return signedInAs(uid) && get(accessRequest(uid)).data.status == 'approved';
     }
 
+    function approved() {
+      return request.auth != null && owner(request.auth.uid);
+    }
+
+    function sharedMember(data) {
+      return data.ownerUid == request.auth.uid || (
+        request.auth.token.get('email_verified', false) == true
+        && request.auth.token.get('firebase', {}).get('sign_in_provider', '') == 'google.com'
+        && request.auth.token.get('email', '').lower() in data.editorEmails
+      );
+    }
+
     function siteOwner() {
       return request.auth != null && request.auth.uid == get(accessConfig()).data.uid;
     }
@@ -71,12 +83,24 @@ service cloud.firestore {
 
     function list(data, id) {
       return listId(id)
-        && fields(data, ['name', 'color', 'sortOrder', 'archivedAt', 'createdAt', 'updatedAt'])
         && text(data.name, 1, 80) && data.name.trim().size() > 0
         && data.color in ['violet', 'blue', 'green', 'amber', 'rose', 'slate']
         && data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 1000000000000000
         && (id != 'inbox' || (data.name == 'Inbox' && data.color == 'violet'
           && data.sortOrder == 0 && data.archivedAt == null));
+    }
+
+    function privateList(data, id) {
+      return fields(data, ['name', 'color', 'sortOrder', 'archivedAt', 'createdAt', 'updatedAt'])
+        && list(data, id);
+    }
+
+    function sharedList(data, id) {
+      return fields(data, ['name', 'color', 'sortOrder', 'archivedAt', 'createdAt', 'updatedAt',
+        'ownerUid', 'editorEmails'])
+        && autoId(id) && list(data, id)
+        && data.editorEmails is list && data.editorEmails.size() <= 20
+        && !('' in data.editorEmails) && data.editorEmails.toSet().size() == data.editorEmails.size();
     }
 
     function task(data) {
@@ -91,6 +115,21 @@ service cloud.firestore {
           && calendarDate(data.dueDate)))
         && ((data.status == 'open' && data.completedAt == null)
           || (data.status == 'completed' && data.completedAt is timestamp));
+    }
+
+    function newTask(id) {
+      let data = request.resource.data;
+      return autoId(id) && task(data) && newTimestamps(data)
+        && optionalTimestamp(data.completedAt, null) && optionalTimestamp(data.deletedAt, null);
+    }
+
+    function editedTask(id) {
+      let data = request.resource.data;
+      return autoId(id) && task(data) && editTimestamps(data)
+        && optionalTimestamp(data.completedAt, resource.data.completedAt)
+        && optionalTimestamp(data.deletedAt, resource.data.deletedAt)
+        && (resource.data.deletedAt == null || data.deletedAt != null
+          || data.diff(resource.data).affectedKeys().hasOnly(['deletedAt', 'updatedAt']));
     }
 
     match /accessConfig/owner {
@@ -129,6 +168,27 @@ service cloud.firestore {
         };
     }
 
+    match /sharedLists/{id} {
+      allow read: if approved() && sharedMember(resource.data);
+      allow create: if approved() && request.resource.data.ownerUid == request.auth.uid
+        && sharedList(request.resource.data, id) && newTimestamps(request.resource.data)
+        && request.resource.data.archivedAt == null && request.resource.data.editorEmails.size() > 0;
+      allow update: if approved() && resource.data.ownerUid == request.auth.uid
+        && request.resource.data.ownerUid == resource.data.ownerUid
+        && sharedList(request.resource.data, id) && editTimestamps(request.resource.data)
+        && optionalTimestamp(request.resource.data.archivedAt, resource.data.archivedAt);
+
+      match /tasks/{taskId} {
+        function canAccessList() {
+          return approved() && sharedMember(get(/databases/$(database)/documents/sharedLists/$(id)).data);
+        }
+
+        allow read: if canAccessList();
+        allow create: if canAccessList() && newTask(taskId) && request.resource.data.listId == id;
+        allow update: if canAccessList() && editedTask(taskId) && request.resource.data.listId == id;
+      }
+    }
+
     match /users/{uid} {
       allow read: if owner(uid);
       allow create: if owner(uid) && profile(request.resource.data) && newTimestamps(request.resource.data);
@@ -136,9 +196,9 @@ service cloud.firestore {
 
       match /lists/{id} {
         allow read: if owner(uid);
-        allow create: if owner(uid) && list(request.resource.data, id) && newTimestamps(request.resource.data)
+        allow create: if owner(uid) && privateList(request.resource.data, id) && newTimestamps(request.resource.data)
           && optionalTimestamp(request.resource.data.archivedAt, null);
-        allow update: if owner(uid) && list(request.resource.data, id) && editTimestamps(request.resource.data)
+        allow update: if owner(uid) && privateList(request.resource.data, id) && editTimestamps(request.resource.data)
           && optionalTimestamp(request.resource.data.archivedAt, resource.data.archivedAt);
       }
 
@@ -148,17 +208,9 @@ service cloud.firestore {
         }
 
         allow read: if owner(uid);
-        allow create: if owner(uid) && autoId(id) && task(request.resource.data)
-          && newTimestamps(request.resource.data) && targetExists(request.resource.data)
-          && optionalTimestamp(request.resource.data.completedAt, null)
-          && optionalTimestamp(request.resource.data.deletedAt, null);
-        allow update: if owner(uid) && autoId(id) && task(request.resource.data)
-          && editTimestamps(request.resource.data)
-          && (request.resource.data.listId == resource.data.listId || targetExists(request.resource.data))
-          && optionalTimestamp(request.resource.data.completedAt, resource.data.completedAt)
-          && optionalTimestamp(request.resource.data.deletedAt, resource.data.deletedAt)
-          && (resource.data.deletedAt == null || request.resource.data.deletedAt != null
-            || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['deletedAt', 'updatedAt']));
+        allow create: if owner(uid) && newTask(id) && targetExists(request.resource.data);
+        allow update: if owner(uid) && editedTask(id)
+          && (request.resource.data.listId == resource.data.listId || targetExists(request.resource.data));
       }
     }
   }

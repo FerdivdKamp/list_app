@@ -67,13 +67,69 @@ async function desktopNav(page: Page, name: string) {
   await page.locator('.sidebar').getByRole('link', { name, exact: true }).click();
 }
 
-async function addList(page: Page, name: string) {
+async function addList(page: Page, name: string, editorEmails?: string) {
   await page.getByRole('navigation', { name: 'Workspace', exact: true }).getByRole('button', { name: 'New list' }).click();
   const dialog = page.getByRole('dialog', { name: 'New list' });
   await dialog.getByLabel('Name').fill(name);
+  if (editorEmails) await dialog.getByLabel('Share with').fill(editorEmails);
   await dialog.getByRole('button', { name: 'Create list' }).click();
   await expect(page.locator('.sidebar').getByRole('link', { name, exact: true })).toBeVisible();
 }
+
+test('a shared list syncs across accounts and its owner can remove access', async ({ page, browser }) => {
+  const seed = Date.now();
+  const editorEmail = `editor-${seed}@example.test`;
+  const outsiderEmail = `outsider-${seed}@example.test`;
+  const editorContext = await browser.newContext();
+  const outsiderContext = await browser.newContext();
+  try {
+    const editor = await editorContext.newPage();
+    const outsider = await outsiderContext.newPage();
+    await signIn(page, `creator-${seed}@example.test`);
+    await signIn(editor, editorEmail);
+    await signIn(outsider, outsiderEmail);
+    await addList(page, 'Groceries', editorEmail);
+    await desktopNav(page, 'Groceries');
+    await expect(editor.locator('.sidebar').getByRole('link', { name: 'Groceries', exact: true })).toBeVisible();
+    await desktopNav(editor, 'Groceries');
+    await outsider.goto(page.url());
+    await expect(outsider.getByRole('heading', { name: 'List unavailable' })).toBeVisible();
+    await expect(outsider.locator('.sidebar').getByRole('link', { name: 'Groceries', exact: true })).toHaveCount(0);
+
+    await addTask(page, 'Apples');
+    await page.getByRole('button', { name: 'Open Apples' }).click();
+    await editor.getByRole('button', { name: 'Open Apples' }).click();
+    await page.getByRole('textbox', { name: 'Notes', exact: true }).fill('Two bags');
+    await editor.getByLabel('Title', { exact: true }).fill('Green apples');
+    await editor.getByRole('button', { name: 'Save changes' }).click();
+    await expect(page.getByLabel('Title', { exact: true })).toHaveValue('Green apples');
+    await page.getByRole('button', { name: 'Save changes' }).click();
+    await editor.getByRole('button', { name: 'Open Green apples' }).click();
+    await expect(editor.getByRole('textbox', { name: 'Notes', exact: true })).toHaveValue('Two bags');
+    await addTask(editor, 'Pears');
+    await expect(page.getByRole('button', { name: 'Open Pears' })).toBeVisible();
+
+    await desktopNav(page, 'My lists');
+    await page.getByRole('button', { name: 'Edit list Groceries' }).click();
+    await page.getByLabel('Share with').fill(`${editorEmail}, ${outsiderEmail}`);
+    await page.getByRole('button', { name: 'Save list' }).click();
+    await expect(outsider.getByRole('button', { name: 'Open Green apples' })).toBeVisible();
+    await expect(editor.getByRole('heading', { name: 'Groceries', exact: true })).toBeVisible();
+
+    await page.getByRole('button', { name: 'Edit list Groceries' }).click();
+    await page.getByLabel('Share with').fill(outsiderEmail);
+    await page.getByRole('button', { name: 'Save list' }).click();
+    await expect(editor.getByRole('heading', { name: 'List unavailable' })).toBeVisible();
+    await expect(editor.getByRole('complementary', { name: 'Task details' })).toHaveCount(0);
+    await expect(editor.locator('.sidebar').getByRole('link', { name: 'Groceries', exact: true })).toHaveCount(0);
+    await expect(outsider.getByRole('button', { name: 'Open Green apples' })).toBeVisible();
+    await desktopNav(page, 'Groceries');
+    await expect(page.getByRole('button', { name: 'Open Green apples' })).toBeVisible();
+  } finally {
+    await editorContext.close();
+    await outsiderContext.close();
+  }
+});
 
 test('a visitor requests access and the site owner approves it', async ({ page, browser }) => {
   const seed = Date.now();

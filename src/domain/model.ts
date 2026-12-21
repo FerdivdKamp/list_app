@@ -17,6 +17,11 @@ export interface TodoList {
   color: ListColor;
   sortOrder: number;
   archived: boolean;
+  sharing?: { ownerUid: string; editorEmails: string[] };
+}
+
+export function isSharedListId(id: string) {
+  return id.startsWith('shared:');
 }
 
 export interface Subtask {

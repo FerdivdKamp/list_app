@@ -131,6 +131,14 @@ CI checks pull requests and pushes to `main` without deployment credentials. The
 
 In each environment, add the four `VITE_FIREBASE_*` variables from the web app plus `GCP_WORKLOAD_IDENTITY_PROVIDER` and `GCP_DEPLOY_SERVICE_ACCOUNT`. Set up Workload Identity Federation for the repository, branch and environment with a dedicated service account and Firebase Hosting deploy permissions. Configure access approval in each Firebase project before deploying its Firestore rules and indexes with an authorized account. Once the index is enabled, dispatch **Release Todo Hosting** in GitHub Actions. [Google Cloud authentication for GitHub Actions](https://github.com/google-github-actions/auth#setting-up-workload-identity-federation), [Firebase Hosting deployment](https://firebase.google.com/docs/hosting).
 
+## Shared lists
+
+Open **Lists → New list** and enter one or more Google account email addresses in **Share with**, separated by commas. Each person sees the list in Todo after signing in with that Google account and receiving app access approval. Tell your collaborators to look for the list in Todo. Sharing uses the email address to grant access in the app.
+
+Everyone on the list can add, edit, complete, and restore its tasks. Updates appear in open sessions as Firestore syncs them. The creator can rename or archive the list and change who can access it in **Lists → Edit list**. Removing an email revokes that account’s server access. An open offline session may still show data downloaded while the account had access. Existing personal lists use their original private storage.
+
+The JSON backup covers personal lists and tasks. Shared lists and their tasks stay in the shared workspace.
+
 ## Backups and device storage
 
 Export and import from **Settings** while connected. The schema version 1 backup includes tasks, checklists, notes, lists and preferences, including archived lists and trashed tasks. Import previews the file, creates missing IDs and applies its preferences. Re-importing skips existing IDs. Imported timestamp fields record the import time. A stopped import can be retried with the same file.
