@@ -274,6 +274,10 @@ input::placeholder, textarea::placeholder { color: var(--muted); }
 .signin-card p { line-height: 1.5; color: var(--muted); }
 .signin-card .error-text { color: var(--danger); }
 .sign-in-button { min-height: 48px; margin-top: 20px; width: 100%; justify-content: space-between; }
+.access-actions, .access-requests li { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
+.access-requests { padding: 0; list-style: none; }
+.access-requests li { justify-content: space-between; padding: .65rem 0; border-top: 1px solid var(--line); }
+.access-requests span, .signin-card strong { overflow-wrap: anywhere; }
 .check-label { display: flex; align-items: center; gap: .6rem; min-height: 44px; }
 .trust-label { margin-top: 12px; font-size: .87rem; color: var(--muted); }
 .signin-footer { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 16px; display: flex; flex-wrap: wrap; justify-content: space-between; gap: .55rem; color: var(--muted); font-size: .8rem; }

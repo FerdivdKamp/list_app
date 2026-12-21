@@ -1,8 +1,31 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
+import { initializeTestEnvironment } from '@firebase/rules-unit-testing';
+import type { RulesTestEnvironment } from '@firebase/rules-unit-testing';
+import { doc, getDoc, setDoc } from 'firebase/firestore';
 
-async function signIn(page: Page, email: string, trusted = false) {
+const projectId = 'demo-personal-todo';
+const reviewUrl = 'http://localhost:4173/access-requests';
+let environment: RulesTestEnvironment;
+
+test.beforeAll(async () => { environment = await initializeTestEnvironment({ projectId }); });
+test.afterAll(async () => { await environment?.cleanup(); });
+
+async function findUid(email: string) {
+  const response = await fetch(`http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/projects/${projectId}/accounts:lookup`, {
+    method: 'POST',
+    headers: { Authorization: 'Bearer owner', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: [email] }),
+  });
+  expect(response.ok, `Auth emulator account lookup returned ${response.status}`).toBe(true);
+  const { users } = await response.json() as { users?: { localId: string }[] };
+  const user = users?.[0];
+  if (!user) throw new Error(`The Auth emulator did not create an account for ${email}`);
+  return user.localId;
+}
+
+async function googleSignIn(page: Page, email: string, trusted = false) {
   // The emulator widget loads decorative CDN assets before binding its form events.
   await page.context().route(/^https:\/\/(unpkg\.com|fonts\.googleapis\.com|fonts\.gstatic\.com)\//, (route) => route.abort());
   await page.goto('/inbox');
@@ -21,6 +44,15 @@ async function signIn(page: Page, email: string, trusted = false) {
     await popup.locator('#display-name-input').fill(email.split('@')[0]);
     await popup.locator('#sign-in').click();
   }
+  await expect(page.getByText(email, { exact: true })
+    .or(page.getByRole('heading', { name: 'Inbox', exact: true })).first()).toBeVisible();
+}
+
+async function signIn(page: Page, email: string, trusted = false) {
+  await googleSignIn(page, email, trusted);
+  const uid = await findUid(email);
+  await environment.withSecurityRulesDisabled((context) =>
+    setDoc(doc(context.firestore(), 'accessRequests', uid), { email, status: 'approved' }));
   await expect(page.getByRole('heading', { name: 'Inbox', exact: true })).toBeVisible();
 }
 
@@ -42,6 +74,39 @@ async function addList(page: Page, name: string) {
   await dialog.getByRole('button', { name: 'Create list' }).click();
   await expect(page.locator('.sidebar').getByRole('link', { name, exact: true })).toBeVisible();
 }
+
+test('a visitor requests access and the site owner approves it', async ({ page, browser }) => {
+  const seed = Date.now();
+  const email = `visitor-${seed}@example.test`;
+  const ownerEmail = `owner-${seed}@example.test`;
+  const ownerContext = await browser.newContext();
+  try {
+    const owner = await ownerContext.newPage();
+    await googleSignIn(owner, ownerEmail);
+    const ownerUid = await findUid(ownerEmail);
+    await environment.withSecurityRulesDisabled((context) =>
+      setDoc(doc(context.firestore(), 'accessConfig', 'owner'), { uid: ownerUid, reviewUrl }));
+
+    await googleSignIn(page, email);
+    const visitorUid = await findUid(email);
+    await page.getByRole('button', { name: 'Request access' }).click();
+    await expect(page.getByRole('heading', { name: 'Approval pending' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Inbox', exact: true })).toHaveCount(0);
+    await environment.withSecurityRulesDisabled(async (context) => {
+      const mail = await getDoc(doc(context.firestore(), 'accessMail', visitorUid));
+      expect(mail.data()).toEqual({
+        toUids: ['owner'],
+        message: { subject: 'Todo workspace access request', text: expect.stringContaining(reviewUrl) },
+      });
+    });
+
+    await owner.goto(reviewUrl);
+    await owner.getByRole('button', { name: `Approve ${email}` }).click();
+    await expect(owner.getByText('There are no pending requests.')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Inbox', exact: true })).toBeVisible();
+    await addTask(page, 'Approved workspace task');
+  } finally { await ownerContext.close(); }
+});
 
 test('task lifecycle, list management and a backup round trip across accounts', async ({ page }) => {
   const seed = Date.now();

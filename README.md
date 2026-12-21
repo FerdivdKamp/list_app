@@ -19,7 +19,7 @@ Firebase’s SHA-1 notice applies to native Android app registrations. Todo uses
 
 ### 2. Register the web app and copy its configuration
 
-If **Project settings → General → Your apps** shows no apps, choose the **Web (`</>`)** icon. You can also find it on the project overview. Name the app **Todo** and select **Register app**. If the registration offers to set up Hosting now, leave that box unchecked and deploy Hosting in step 4. [Register a Firebase web app](https://firebase.google.com/docs/web/setup#register-app).
+If **Project settings → General → Your apps** shows no apps, choose the **Web (`</>`)** icon. You can also find it on the project overview. Name the app **Todo** and select **Register app**. If the registration offers to set up Hosting now, leave that box unchecked and deploy Hosting in step 5. [Register a Firebase web app](https://firebase.google.com/docs/web/setup#register-app).
 
 On the **Add Firebase SDK** screen, use the `firebaseConfig` values shown under **Use npm**. Todo already includes the SDK and initializes Firebase from `.env.local`. You can return to this configuration later via **Project settings → General → Your apps → SDK setup and configuration → Config**. [Firebase Web setup](https://firebase.google.com/docs/web/setup).
 
@@ -41,7 +41,23 @@ VITE_USE_EMULATORS=false
 
 Use the Firebase web client configuration here. Keep service-account keys and Google OAuth client secrets out of the web app.
 
-### 3. Deploy Firestore rules and indexes
+### 3. Configure access approval
+
+Sign in with the owner's Google account once and copy its **User UID** from **Authentication → Users**. In the Firestore console, create these documents before deploying the new rules:
+
+| Document | Fields |
+| --- | --- |
+| `accessConfig/owner` | `uid` (string, the owner's Firebase Auth UID), `reviewUrl` (string, the public HTTPS address ending in `/access-requests`, such as `https://todo-list-app-7d004.web.app/access-requests`) |
+| `accessRequests/<owner UID>` | `status` (string, `approved`) |
+| `accessRecipients/owner` | `email` (string, the address that should receive approval emails) |
+
+Install the Firebase **Trigger Email** extension (`firebase/firestore-send-email`) and configure it with an SMTP provider and verified sender. Set **Email documents collection** to `accessMail` and **Users collection** to `accessRecipients`. The latter maps the fixed recipient key `owner` to the owner's inbox. Enter SMTP credentials in the extension setup. Installing the extension requires the Blaze billing plan. [Trigger Email setup](https://firebase.google.com/docs/extensions/official/firestore-send-email) · [Install a Firebase extension](https://firebase.google.com/docs/extensions/install-extensions)
+
+Each visitor signs in with Google and selects **Request access**. Todo records the request and queues one email together. Its link opens the **Access requests** page, where the designated Google account approves the request. The visitor's page updates when approved. The owner can also open the review URL directly and check the corresponding `accessMail/<visitor UID>` document's `delivery` field if email delivery fails. [Trigger Email delivery status](https://firebase.google.com/docs/extensions/official/firestore-send-email/delivery-status)
+
+Existing workspaces retain their data. Seed an `approved` document for each existing account you want to grant access before rollout. Other existing accounts will need to request approval before accessing their saved lists and tasks. A trusted device may keep its previously downloaded data while offline.
+
+### 4. Deploy Firestore rules and indexes
 
 From the repository root in PowerShell, run `npm ci` if you need to install dependencies. Stop any running local Firebase emulators before reinstalling. On Windows, the Firebase CLI can keep `re2.node` open, which blocks `npm ci` with an `EPERM` error.
 
@@ -63,7 +79,7 @@ npx firebase deploy --project todo-list-app-7d004 --only firestore
 
 In **Firestore Database → Indexes**, wait until the `tasks` composite index shows **Enabled**. The build writes to `dist`, which is also the folder served by the local Hosting emulator. Use the local PWA instructions below to rebuild the demo when you want to test it again. [Firestore indexing](https://firebase.google.com/docs/firestore/query-data/indexing).
 
-### 4. Deploy Hosting and test on both devices
+### 5. Deploy Hosting and test on both devices
 
 Once the index is enabled, deploy Hosting.
 
@@ -73,7 +89,9 @@ npx firebase deploy --project todo-list-app-7d004 --only hosting
 
 Open the Hosting URL printed by the CLI and select **Continue with Google**. Sign in with the same account on desktop and Android Chrome, then check that a task added on one device appears on the other. On Android Chrome, install Todo from the browser menu. To test offline sync, enable trusted-device storage at sign-in, load the workspace online, then use airplane mode to reopen the installed app and create or complete a task. Reconnect and verify that the desktop reflects the changes.
 
-For staging, use a separate Firebase project and test data. Review production Hosting and Firestore usage after publishing. [Firebase Spark plan](https://firebase.google.com/docs/projects/billing/firebase-pricing-plans).
+In a separate browser session, sign in with a second Google account and request access. Confirm the owner receives the email, the link opens the review page, and the second account opens its workspace only after approval.
+
+For staging, use a separate Firebase project and test data. Review production Hosting and Firestore usage after publishing. [Firebase pricing plans](https://firebase.google.com/docs/projects/billing/firebase-pricing-plans).
 
 ## Try it locally
 
@@ -91,7 +109,9 @@ $env:VITE_USE_EMULATORS = 'true'
 npm run dev
 ```
 
-Open [Todo on localhost](http://localhost:5173) and select **Continue with Google**. The emulator window lets you add a test account, using an address such as `todo@example.test`. Use the same test account in both browser windows to try cross-device sync. Emulator data is temporary by default. To retain data across runs, add `-- --import=.firebase/demo --export-on-exit=.firebase/demo` to the emulator command after creating the first snapshot with just `--export-on-exit=.firebase/demo`.
+Open [Todo on localhost](http://localhost:5173) and select **Continue with Google**. The emulator window lets you add a test account, using an address such as `todo@example.test`. Open the [Emulator Suite UI](http://127.0.0.1:4000), copy the test account UID from **Authentication**, and add the `accessConfig/owner` and `accessRequests/<owner UID>` documents described above in the emulator's Firestore tab. Set `reviewUrl` to `http://localhost:5173/access-requests` for dev or `http://localhost:4173/access-requests` for preview. You can review other test accounts' requests at that URL and inspect queued email documents in `accessMail`. The local emulators do not send email in this setup.
+
+Use the same approved test account in both browser windows to try cross-device sync. Emulator data is temporary by default. To retain data across runs, add `-- --import=.firebase/demo --export-on-exit=.firebase/demo` to the emulator command after creating the first snapshot with just `--export-on-exit=.firebase/demo`.
 
 To try the service worker and an offline reload locally, stop the dev server and leave both emulators running. In PowerShell, run:
 
@@ -109,7 +129,7 @@ Open [the local PWA](http://localhost:4173) and enable trusted-device storage at
 
 CI checks pull requests and pushes to `main` without deployment credentials. The manual Hosting workflow runs from `main` only. If you connect a GitHub repository, create the `staging` and `production` environments with distinct Firebase projects. Where your GitHub plan supports them, restrict environment deployments to `main` and require production review. Configure required CI checks on `main`.
 
-In each environment, add the four `VITE_FIREBASE_*` variables from the web app plus `GCP_WORKLOAD_IDENTITY_PROVIDER` and `GCP_DEPLOY_SERVICE_ACCOUNT`. Set up Workload Identity Federation for the repository, branch and environment with a dedicated service account and Firebase Hosting deploy permissions. Deploy Firestore rules and indexes first with an authorized account. Once the index is enabled, dispatch **Release Todo Hosting** in GitHub Actions. [Google Cloud authentication for GitHub Actions](https://github.com/google-github-actions/auth#setting-up-workload-identity-federation), [Firebase Hosting deployment](https://firebase.google.com/docs/hosting).
+In each environment, add the four `VITE_FIREBASE_*` variables from the web app plus `GCP_WORKLOAD_IDENTITY_PROVIDER` and `GCP_DEPLOY_SERVICE_ACCOUNT`. Set up Workload Identity Federation for the repository, branch and environment with a dedicated service account and Firebase Hosting deploy permissions. Configure access approval in each Firebase project before deploying its Firestore rules and indexes with an authorized account. Once the index is enabled, dispatch **Release Todo Hosting** in GitHub Actions. [Google Cloud authentication for GitHub Actions](https://github.com/google-github-actions/auth#setting-up-workload-identity-federation), [Firebase Hosting deployment](https://firebase.google.com/docs/hosting).
 
 ## Backups and device storage
 

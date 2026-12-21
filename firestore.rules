@@ -1,8 +1,28 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    function owner(uid) {
+    function signedInAs(uid) {
       return request.auth != null && request.auth.uid == uid;
+    }
+
+    function accessRequest(uid) {
+      return /databases/$(database)/documents/accessRequests/$(uid);
+    }
+
+    function accessMail(uid) {
+      return /databases/$(database)/documents/accessMail/$(uid);
+    }
+
+    function accessConfig() {
+      return /databases/$(database)/documents/accessConfig/owner;
+    }
+
+    function owner(uid) {
+      return signedInAs(uid) && get(accessRequest(uid)).data.status == 'approved';
+    }
+
+    function siteOwner() {
+      return request.auth != null && request.auth.uid == get(accessConfig()).data.uid;
     }
 
     function fields(data, keys) {
@@ -71,6 +91,42 @@ service cloud.firestore {
           && calendarDate(data.dueDate)))
         && ((data.status == 'open' && data.completedAt == null)
           || (data.status == 'completed' && data.completedAt is timestamp));
+    }
+
+    match /accessConfig/owner {
+      allow get: if request.auth != null;
+    }
+
+    match /accessRequests/{uid} {
+      allow get: if signedInAs(uid) || siteOwner();
+      allow list: if siteOwner();
+      allow create: if signedInAs(uid)
+        && request.auth.token.firebase.sign_in_provider == 'google.com'
+        && request.auth.token.email_verified == true
+        && fields(request.resource.data, ['email', 'status', 'createdAt'])
+        && text(request.resource.data.email, 1, 320)
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.status == 'pending'
+        && request.resource.data.createdAt == request.time
+        && existsAfter(accessMail(uid));
+      allow update: if siteOwner()
+        && resource.data.status == 'pending'
+        && request.resource.data.status == 'approved'
+        && request.resource.data.approvedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'approvedAt']);
+    }
+
+    match /accessMail/{uid} {
+      allow create: if signedInAs(uid) && !exists(accessRequest(uid))
+        && getAfter(accessRequest(uid)).data.status == 'pending'
+        && request.resource.data == {
+          'toUids': ['owner'],
+          'message': {
+            'subject': 'Todo workspace access request',
+            'text': 'A Google account requested access to Todo. Review access requests at '
+              + get(accessConfig()).data.reviewUrl
+          }
+        };
     }
 
     match /users/{uid} {

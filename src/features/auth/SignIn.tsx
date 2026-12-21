@@ -32,7 +32,7 @@ export function SignIn() {
       <section className="signin-card">
         <Brand />
         <h1>Your personal task space</h1>
-        <p>Keep track of what needs doing, wherever you work.</p>
+        <p>Sign in with Google. New accounts need approval from the site owner.</p>
         {useEmulators && <p className="notice">Local mode. Use a test account in the Firebase sign-in window.</p>}
         <button className="primary sign-in-button" type="button" onClick={signIn} disabled={busy}>
           {busy ? 'Opening sign-in…' : 'Continue with Google'} <ArrowRight size={18} />

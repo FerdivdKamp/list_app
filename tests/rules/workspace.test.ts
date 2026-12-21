@@ -7,6 +7,10 @@ import { collection, deleteDoc, doc, getDoc, getDocs, serverTimestamp, setDoc, T
 let environment: RulesTestEnvironment;
 const stamps = () => ({ createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
 const userId = 'alice';
+const ownerId = 'owner';
+const applicantId = 'bob';
+const applicantEmail = 'bob@example.test';
+const reviewUrl = 'https://todo.example.test/access-requests';
 const taskId = 'aaaaaaaaaaaaaaaaaaaa';
 const listId = 'bbbbbbbbbbbbbbbbbbbb';
 const inbox = () => ({ name: 'Inbox', color: 'violet', sortOrder: 0, archivedAt: null, ...stamps() });
@@ -21,8 +25,75 @@ beforeAll(async () => {
     firestore: { rules: await readFile('firestore.rules', 'utf8') },
   });
 });
-beforeEach(() => environment.clearFirestore());
+beforeEach(async () => {
+  await environment.clearFirestore();
+  await environment.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    await setDoc(doc(db, 'accessRequests', userId), { status: 'approved' });
+    await setDoc(doc(db, 'accessConfig', 'owner'), { uid: ownerId, reviewUrl });
+  });
+});
 afterAll(() => environment?.cleanup());
+
+describe('workspace access approval', () => {
+  it('requires an atomic request with a fixed notification and lets only the site owner approve it', async () => {
+    const applicant = environment.authenticatedContext(applicantId, {
+      email: applicantEmail, email_verified: true, firebase: { sign_in_provider: 'google.com' },
+    }).firestore();
+    const owner = environment.authenticatedContext(ownerId).firestore();
+    const other = environment.authenticatedContext(userId).firestore();
+    const mail = {
+      toUids: ['owner'],
+      message: {
+        subject: 'Todo workspace access request',
+        text: 'A Google account requested access to Todo. Review access requests at ' + reviewUrl,
+      },
+    };
+    const request = { email: applicantEmail, status: 'pending', createdAt: serverTimestamp() };
+    const requestRef = doc(applicant, 'accessRequests', applicantId);
+    const mailRef = doc(applicant, 'accessMail', applicantId);
+    const listRef = doc(applicant, 'users', applicantId, 'lists', listId);
+
+    await environment.withSecurityRulesDisabled((context) =>
+      setDoc(doc(context.firestore(), 'users', applicantId, 'lists', 'inbox'), inbox()));
+    await assertFails(getDoc(doc(applicant, 'users', applicantId, 'lists', 'inbox')));
+    await assertFails(setDoc(listRef, { ...inbox(), name: 'New list' }));
+    await assertFails(setDoc(requestRef, request));
+    await assertFails(setDoc(mailRef, mail));
+    await assertFails(setDoc(doc(applicant, 'accessConfig', 'owner'), { uid: applicantId, reviewUrl }));
+
+    function submit(db: typeof applicant, fields = {}, message = mail) {
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'accessRequests', applicantId), { ...request, ...fields });
+      batch.set(doc(db, 'accessMail', applicantId), message);
+      return batch.commit();
+    }
+
+    const unverified = environment.authenticatedContext(applicantId, {
+      email: applicantEmail, email_verified: false, firebase: { sign_in_provider: 'google.com' },
+    }).firestore();
+    await assertFails(submit(unverified));
+    await assertFails(submit(applicant, { email: 'somebody@example.test' }));
+    await assertFails(submit(applicant, { status: 'approved' }));
+    await assertFails(submit(applicant, {}, { ...mail, toUids: ['somebody'] }));
+    await assertSucceeds(submit(applicant));
+    await assertFails(submit(applicant));
+    await assertFails(getDoc(mailRef));
+    await assertFails(getDoc(doc(other, 'accessRequests', applicantId)));
+    await assertFails(getDocs(collection(applicant, 'accessRequests')));
+    await assertSucceeds(getDocs(collection(owner, 'accessRequests')));
+    await assertFails(setDoc(listRef, { ...inbox(), name: 'New list' }));
+
+    const approval = { status: 'approved', approvedAt: serverTimestamp() };
+    await assertFails(updateDoc(requestRef, approval));
+    const ownerRequest = doc(owner, 'accessRequests', applicantId);
+    await assertFails(updateDoc(ownerRequest, { ...approval, email: 'somebody@example.test' }));
+    await assertSucceeds(updateDoc(ownerRequest, approval));
+    await assertSucceeds(getDoc(doc(applicant, 'users', applicantId, 'lists', 'inbox')));
+    await assertSucceeds(setDoc(listRef, { ...inbox(), name: 'New list' }));
+    await assertFails(getDoc(doc(owner, 'users', applicantId, 'lists', 'inbox')));
+  });
+});
 
 describe('private workspace rules', () => {
   it('lets the owner bootstrap and blocks signed-out and cross-account requests', async () => {
