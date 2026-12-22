@@ -9,6 +9,7 @@ ui-debug.log
 .env
 .env.*
 !.env.example
+functions/.secret.local
 playwright-report/
 test-results/
 coverage/

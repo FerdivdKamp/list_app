@@ -38,6 +38,12 @@ export async function isAccessOwner(uid: string) {
   return config.data()?.uid === uid;
 }
 
+export function observeAccessOwner(uid: string, next: (owner: boolean) => void, fail: () => void) {
+  return onSnapshot(doc(firestore(), 'accessConfig', 'owner'), { includeMetadataChanges: true }, (snapshot) => {
+    if (!snapshot.metadata.fromCache) next(snapshot.data()?.uid === uid);
+  }, fail);
+}
+
 export function observePendingRequests(next: (requests: PendingAccessRequest[]) => void, fail: () => void) {
   const pending = query(collection(firestore(), 'accessRequests'), where('status', '==', 'pending'));
   return onSnapshot(pending, { includeMetadataChanges: true }, (snapshot) => {

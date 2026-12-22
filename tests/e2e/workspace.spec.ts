@@ -131,17 +131,18 @@ test('a shared list syncs across accounts and its owner can remove access', asyn
   }
 });
 
-test('a visitor requests access and the site owner approves it', async ({ page, browser }) => {
+test('a visitor requests access and the owner reviews it from the live badge', async ({ page, browser }) => {
   const seed = Date.now();
   const email = `visitor-${seed}@example.test`;
   const ownerEmail = `owner-${seed}@example.test`;
   const ownerContext = await browser.newContext();
   try {
     const owner = await ownerContext.newPage();
-    await googleSignIn(owner, ownerEmail);
+    await signIn(owner, ownerEmail);
     const ownerUid = await findUid(ownerEmail);
     await environment.withSecurityRulesDisabled((context) =>
       setDoc(doc(context.firestore(), 'accessConfig', 'owner'), { uid: ownerUid, reviewUrl }));
+    await expect(owner.getByRole('link', { name: 'Access requests', exact: true })).toBeVisible();
 
     await googleSignIn(page, email);
     const visitorUid = await findUid(email);
@@ -156,10 +157,18 @@ test('a visitor requests access and the site owner approves it', async ({ page, 
       });
     });
 
-    await owner.goto(reviewUrl);
+    const pendingLink = owner.getByRole('link', { name: 'Access requests, 1 pending', exact: true });
+    await expect(pendingLink).toBeVisible();
+    await owner.setViewportSize({ width: 390, height: 844 });
+    await expect(pendingLink).toBeVisible();
+    await pendingLink.click();
     await owner.getByRole('button', { name: `Approve ${email}` }).click();
     await expect(owner.getByText('There are no pending requests.')).toBeVisible();
+    await owner.getByRole('link', { name: 'Back to Todo' }).click();
+    await expect(owner.getByRole('link', { name: 'Access requests', exact: true })).toBeVisible();
+    await expect(pendingLink).toHaveCount(0);
     await expect(page.getByRole('heading', { name: 'Inbox', exact: true })).toBeVisible();
+    await expect(page.getByRole('link', { name: /Access requests/ })).toHaveCount(0);
     await addTask(page, 'Approved workspace task');
   } finally { await ownerContext.close(); }
 });

@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Archive, CalendarDays, CalendarRange, CircleCheck, Inbox, Layers3, ListTodo, MoreHorizontal, Plus, Settings2, Trash2 } from 'lucide-react';
+import { Archive, CalendarDays, CalendarRange, CircleCheck, Inbox, Layers3, ListTodo, MoreHorizontal, Plus, Settings2, Trash2, UserCheck } from 'lucide-react';
 import { Link, NavLink, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import type { User } from 'firebase/auth';
 import { Brand } from '../components/Brand';
 import { Dialog } from '../components/Dialog';
+import { observeAccessOwner, observePendingRequests } from '../data/access';
 import { authService, trustedDevice } from '../data/firebase';
 import { defaultFilters, formatDate, isSharedListId, todayInZone, visibleTasks } from '../domain/model';
 import type { Filters, Task, TodoList, View } from '../domain/model';
@@ -27,7 +28,18 @@ const utilityViews = [
   { view: 'settings', title: 'Settings', Icon: Settings2 },
 ] as const;
 
-function Navigation({ lists, create, user }: { lists: TodoList[]; create: () => void; user: User }) {
+function AccessRequestsLink({ count, compact = false }: { count: number | null; compact?: boolean }) {
+  return <Link to="/access-requests" className={`access-request-link${compact ? ' icon-button' : ''}`}
+    aria-label={count ? `Access requests, ${count} pending` : 'Access requests'}>
+    <UserCheck size={19} aria-hidden="true" />
+    {!compact && <span>Access requests</span>}
+    {Boolean(count) && <span className="access-count" aria-hidden="true">{count}</span>}
+  </Link>;
+}
+
+function Navigation({ lists, create, user, pendingAccess }: {
+  lists: TodoList[]; create: () => void; user: User; pendingAccess: number | null | undefined;
+}) {
   return <aside className="sidebar">
     <Brand />
     <nav aria-label="Workspace">
@@ -43,6 +55,7 @@ function Navigation({ lists, create, user }: { lists: TodoList[]; create: () => 
     </nav>
     <div className="sidebar-footer">
       <nav className="nav-section" aria-label="Workspace settings">
+        {pendingAccess !== undefined && <AccessRequestsLink count={pendingAccess} />}
         {utilityViews.map(({ view, title, Icon }) => <NavLink key={view} to={`/${view}`}><Icon size={19} /><span>{title}</span></NavLink>)}
       </nav>
       <Link to="/settings" className="account"><span className="avatar">{(user.displayName || user.email || 'T').charAt(0).toUpperCase()}</span>
@@ -79,6 +92,7 @@ export function Workspace({ user, install }: { user: User; install: ReturnType<t
   const [listEditor, setListEditor] = useState<TodoList | 'new'>();
   const [confirmation, setConfirmation] = useState<Confirmation>();
   const [undo, setUndo] = useState<Undo>();
+  const [pendingAccess, setPendingAccess] = useState<number | null>();
   const [clock, setClock] = useState(() => Date.now());
   const capture = useRef<HTMLInputElement>(null);
   const opener = useRef<HTMLElement>(null);
@@ -102,6 +116,24 @@ export function Workspace({ user, install }: { user: User; install: ReturnType<t
   useEffect(() => {
     document.documentElement.dataset.theme = preferences.theme;
   }, [preferences.theme]);
+
+  useEffect(() => {
+    let stopRequests: (() => void) | undefined;
+    const hideAccess = () => {
+      stopRequests?.();
+      stopRequests = undefined;
+      setPendingAccess(undefined);
+    };
+    const stopOwner = observeAccessOwner(user.uid, (owner) => {
+      if (!owner) hideAccess();
+      else if (!stopRequests) {
+        setPendingAccess(null);
+        stopRequests = observePendingRequests((requests) => setPendingAccess(requests.length),
+          () => setPendingAccess(null));
+      }
+    }, hideAccess);
+    return () => { stopOwner(); stopRequests?.(); };
+  }, [user.uid]);
 
   useEffect(() => {
     const tick = () => setClock(Date.now());
@@ -199,10 +231,11 @@ export function Workspace({ user, install }: { user: User; install: ReturnType<t
   const rows = { today, lists: active, selected: detail?.id, select, complete, restore: changeTrash };
   return <div className={`workspace ${detail ? 'workspace-detail' : ''}`}>
     <a className="skip-link" href="#content">Skip to tasks</a>
-    <Navigation lists={active} create={() => setListEditor('new')} user={user} />
+    <Navigation lists={active} create={() => setListEditor('new')} user={user} pendingAccess={pendingAccess} />
     <header className="mobile-header">
       <Brand />
       <div className="mobile-actions">
+        {pendingAccess !== undefined && <AccessRequestsLink count={pendingAccess} compact />}
         <span className="sync-dot" data-state={sync} aria-label={sync} role="status" />
         <details ref={more} className="mobile-more">
           <summary className="icon-button" aria-label="Open more views"><MoreHorizontal size={23} /></summary>

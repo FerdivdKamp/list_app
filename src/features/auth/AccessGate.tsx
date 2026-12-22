@@ -43,7 +43,7 @@ export function AccessGate({ user, children }: { user: User; children: ReactNode
     {status === undefined && !error && <p role="status">Checking access. Connect to the internet if this is your first visit on this device.</p>}
     {status === 'pending' && <p role="status">Your request is waiting for the site owner. Todo will open here once you’re approved.</p>}
     {status === null && <p>{canRequest
-      ? 'Request access to send the site owner an email for approval.'
+      ? 'Request access for the site owner to review in Todo.'
       : 'Sign in with a verified Google email address to request access.'}</p>}
     {email && <p>Signed in as <strong>{email}</strong></p>}
     {error && <p className="error-text" role="alert">{error}</p>}

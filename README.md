@@ -19,7 +19,7 @@ Firebase’s SHA-1 notice applies to native Android app registrations. Todo uses
 
 ### 2. Register the web app and copy its configuration
 
-If **Project settings → General → Your apps** shows no apps, choose the **Web (`</>`)** icon. You can also find it on the project overview. Name the app **Todo** and select **Register app**. If the registration offers to set up Hosting now, leave that box unchecked and deploy Hosting in step 5. [Register a Firebase web app](https://firebase.google.com/docs/web/setup#register-app).
+If **Project settings → General → Your apps** shows no apps, choose the **Web (`</>`)** icon. You can also find it on the project overview. Name the app **Todo** and select **Register app**. If the registration offers to set up Hosting now, leave that box unchecked and deploy Hosting in step 6. [Register a Firebase web app](https://firebase.google.com/docs/web/setup#register-app).
 
 On the **Add Firebase SDK** screen, use the `firebaseConfig` values shown under **Use npm**. Todo already includes the SDK and initializes Firebase from `.env.local`. You can return to this configuration later via **Project settings → General → Your apps → SDK setup and configuration → Config**. [Firebase Web setup](https://firebase.google.com/docs/web/setup).
 
@@ -49,11 +49,9 @@ Sign in with the owner's Google account once and copy its **User UID** from **Au
 | --- | --- |
 | `accessConfig/owner` | `uid` (string, the owner's Firebase Auth UID), `reviewUrl` (string, the public HTTPS address ending in `/access-requests`, such as `https://todo-list-app-7d004.web.app/access-requests`) |
 | `accessRequests/<owner UID>` | `status` (string, `approved`) |
-| `accessRecipients/owner` | `email` (string, the address that should receive approval emails) |
+| `accessRecipients/owner` (optional email delivery) | `email` (string, the address that should receive approval emails) |
 
-Install the Firebase **Trigger Email** extension (`firebase/firestore-send-email`) and configure it with an SMTP provider and verified sender. Set **Email documents collection** to `accessMail` and **Users collection** to `accessRecipients`. The latter maps the fixed recipient key `owner` to the owner's inbox. Enter SMTP credentials in the extension setup. Installing the extension requires the Blaze billing plan. [Trigger Email setup](https://firebase.google.com/docs/extensions/official/firestore-send-email) · [Install a Firebase extension](https://firebase.google.com/docs/extensions/install-extensions)
-
-Each visitor signs in with Google and selects **Request access**. Todo records the request and queues one email together. Its link opens the **Access requests** page, where the designated Google account approves the request. The visitor's page updates when approved. The owner can also open the review URL directly and check the corresponding `accessMail/<visitor UID>` document's `delivery` field if email delivery fails. [Trigger Email delivery status](https://firebase.google.com/docs/extensions/official/firestore-send-email/delivery-status)
+Each visitor signs in with Google and selects **Request access**. The designated site owner sees the live count on the **Access requests** link in the desktop sidebar or the mobile header. Open the link to approve a request. The visitor's page updates when approved. This works on the Firebase Spark plan.
 
 Existing workspaces retain their data. Seed an `approved` document for each existing account you want to grant access before rollout. Other existing accounts will need to request approval before accessing their saved lists and tasks. A trusted device may keep its previously downloaded data while offline.
 
@@ -79,7 +77,21 @@ npx firebase deploy --project todo-list-app-7d004 --only firestore
 
 In **Firestore Database → Indexes**, wait until the `tasks` composite index shows **Enabled**. The build writes to `dist`, which is also the folder served by the local Hosting emulator. Use the local PWA instructions below to rebuild the demo when you want to test it again. [Firestore indexing](https://firebase.google.com/docs/firestore/query-data/indexing).
 
-### 5. Deploy Hosting and test on both devices
+### 5. Deploy the approval email function (optional)
+
+Todo can also send approval emails through Resend using the `sendAccessMail` Cloud Function. The Firebase project needs the Blaze billing plan to deploy it. Create a Resend API key with **Sending access**. For a test with the default sender, `onboarding@resend.dev`, set `accessRecipients/owner.email` to the email address you signed up with in Resend. For regular sending, verify a domain in Resend and set `ACCESS_MAIL_FROM` in `functions/.env.<project ID>` to a sender on that domain. [Resend sender setup](https://resend.com/docs/guides/neon-integration)
+
+Run these commands from the repository root in PowerShell. Paste your Resend key only at the Firebase secret prompt. [Firebase secrets](https://firebase.google.com/docs/functions/config-env)
+
+```powershell
+npm ci --prefix functions
+npx firebase functions:secrets:set RESEND_API_KEY --project todo-list-app-7d004
+npx firebase deploy --only functions:sendAccessMail --project todo-list-app-7d004
+```
+
+For a pending request queued before deployment, open `accessMail/<visitor UID>` in Firestore and add a `delivery` map containing `state` (string) set to `RETRY`. For future requests the function runs when the mail document is created. `delivery.state` becomes `ACCEPTED` when Resend accepts the message. Check the Resend dashboard for inbox delivery. If the function records `ERROR`, check `delivery.error`, fix the cause, and set `delivery.state` to `RETRY` to send again. Check the function logs for errors that Firebase is retrying automatically.
+
+### 6. Deploy Hosting and test on both devices
 
 Once the index is enabled, deploy Hosting.
 
@@ -89,7 +101,7 @@ npx firebase deploy --project todo-list-app-7d004 --only hosting
 
 Open the Hosting URL printed by the CLI and select **Continue with Google**. Sign in with the same account on desktop and Android Chrome, then check that a task added on one device appears on the other. On Android Chrome, install Todo from the browser menu. To test offline sync, enable trusted-device storage at sign-in, load the workspace online, then use airplane mode to reopen the installed app and create or complete a task. Reconnect and verify that the desktop reflects the changes.
 
-In a separate browser session, sign in with a second Google account and request access. Confirm the owner receives the email, the link opens the review page, and the second account opens its workspace only after approval.
+In a separate browser session, sign in with a second Google account and request access. Confirm the pending count appears in the owner's workspace and the second account opens its workspace only after approval. If email delivery is enabled, also check that the owner receives the email.
 
 For staging, use a separate Firebase project and test data. Review production Hosting and Firestore usage after publishing. [Firebase pricing plans](https://firebase.google.com/docs/projects/billing/firebase-pricing-plans).
 

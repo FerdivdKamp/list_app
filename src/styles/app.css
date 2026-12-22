@@ -124,6 +124,13 @@ input::placeholder, textarea::placeholder { color: var(--muted); }
 .nav-label .icon-button { min-width: 42px; }
 .list-nav > a { padding-inline: 14px 10px; }
 .sidebar-footer { margin-top: auto; padding-top: 32px; }
+.nav-section > .access-request-link { gap: .45rem; font-size: .88rem; }
+.access-request-link svg { flex: none; }
+.access-request-link .access-count {
+  flex: none; min-width: 1.3rem; padding: 0 .28rem; border-radius: 999px;
+  background: var(--accent-soft); color: var(--accent-ink); text-align: center; font-size: .75rem; font-weight: 750;
+}
+.mobile-actions .access-request-link { display: inline-flex; gap: .25rem; text-decoration: none; }
 .account {
   margin: 13px 0 0; padding: 14px 4px 3px; border-top: 1px solid var(--line); text-decoration: none;
   display: flex; align-items: center; gap: 9px; color: var(--text); min-width: 0;
